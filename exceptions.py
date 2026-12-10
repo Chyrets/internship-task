@@ -1,25 +1,45 @@
 from fastapi import HTTPException
 
 
-class UserAlreadyExistsException(HTTPException): ...
+class UserAlreadyExistsException(HTTPException):
+    pass
 
-class UserNotExistsException(HTTPException): ...
 
-class UserAlreadyBlockedException(HTTPException): ...
+class UserNotExistsException(HTTPException):
+    pass
 
-class UserAlreadyActiveException(HTTPException): ...
 
-class BadRequestDataException(HTTPException): ...
+class UserAlreadyBlockedException(HTTPException):
+    pass
 
-class NegativeBalanceException(HTTPException): ...
 
-class TransactionNotExistsException(HTTPException): ...
+class UserAlreadyActiveException(HTTPException):
+    pass
 
-class TransactionDoesNotBelongToUserException(HTTPException): ...
 
-class CreateTransactionForBlockedUserException(HTTPException): ...
+class BadRequestDataException(HTTPException):
+    pass
 
-class UpdateTransactionForBlockedUserException(HTTPException): ...
 
-class TransactionAlreadyRollbackedException(HTTPException): ...
+class NegativeBalanceException(HTTPException):
+    pass
 
+
+class TransactionNotExistsException(HTTPException):
+    pass
+
+
+class TransactionDoesNotBelongToUserException(HTTPException):
+    pass
+
+
+class CreateTransactionForBlockedUserException(HTTPException):
+    pass
+
+
+class UpdateTransactionForBlockedUserException(HTTPException):
+    pass
+
+
+class TransactionAlreadyRollbackedException(HTTPException):
+    pass
