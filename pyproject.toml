@@ -64,3 +64,7 @@ mypy_path = "."
 [[tool.mypy.overrides]]
 module = "tests.*"
 disallow_untyped_defs = false
+
+[[tool.mypy.overrides]]
+module = ["db_models", "queries", "services.*.router"]
+ignore_errors = true

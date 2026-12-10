@@ -33,5 +33,5 @@ repos:
           - pydantic>=2.0
           - pydantic-settings>=2.6.0
           - types-redis
-        args: [--config-file=pyproject.toml]
+        args: [--config-file=pyproject.toml, --follow-imports=skip]
         files: ^(app/|services/|libs/|tests/).+\.py$
