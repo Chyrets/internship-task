@@ -12,12 +12,16 @@ httpx = "^0.25.0"
 fastapi = "^0.115.6"
 sqlalchemy = "^2.0.37"
 aiosqlite = "^0.20.0"
-
+asyncpg = "^0.30.0"
+alembic = "^1.14.0"
+pydantic-settings = "^2.6.0"
+taskiq = "^0.11.0"
+taskiq-redis = "^1.0.0"
+taskiq-fastapi = "^0.3.0"
+redis = "^5.2.0"
 
 [tool.poetry.group.dev.dependencies]
 faker = "^19.10.0"
-pylint = "^3.0.1"
-pylint-pydantic = "^0.3.0"
 pytest = "^7.4.2"
 pytest-alembic = "^0.10.7"
 pytest-asyncio = "^0.21.1"
@@ -27,11 +31,40 @@ pytest-httpx = "^0.26.0"
 pytest-mock = "^3.11.1"
 pytest-mock-server = "^0.3.0"
 pytest-xdist = "^3.3.1"
-
+mypy = "^1.13.0"
+flake8 = "^7.1.0"
+isort = "^5.13.0"
+pre-commit = "^4.0.0"
+black = "^24.10.0"
 
 [build-system]
 requires = ["poetry-core"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.black]
-line-length = "120"
+line-length = 120
+
+[tool.isort]
+profile = "black"
+line_length = 120
+known_first_party = ["app", "services", "libs", "tests"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_ignores = true
+ignore_missing_imports = true
+explicit_package_bases = true
+mypy_path = "."
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+
+[[tool.mypy.overrides]]
+module = ["db_models", "queries", "services.*.router"]
+ignore_errors = true
