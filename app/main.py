@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI
 
-from app.db import close_db, init_db
+from app.db.session import sessionmanager
 from services.ledger.router import router as ledger_router
 from services.reports.router import router as reports_router
 from services.users.router import router as users_router
@@ -11,9 +11,9 @@ from services.users.router import router as users_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await init_db()
+    sessionmanager.init()
     yield
-    await close_db()
+    await sessionmanager.close()
 
 
 def create_app() -> FastAPI:

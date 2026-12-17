@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import get_async_session
+from app.db.session import get_session
 from db_models import Transaction, User, UserBalance
 from exceptions import (
     BadRequestDataException,
@@ -27,7 +27,7 @@ router = APIRouter()
 )
 async def get_transactions(
     user_id: typing.Optional[int] = None,
-    session: AsyncSession = Depends(get_async_session),
+    session: AsyncSession = Depends(get_session),
 ) -> typing.List[TransactionModel]:
     q = select(Transaction).order_by(Transaction.created.desc())
     if user_id:
@@ -57,7 +57,7 @@ async def get_transactions(
     status_code=status.HTTP_200_OK,
 )
 async def post_transaction(
-    user_id: int, transaction: RequestTransactionModel, session: AsyncSession = Depends(get_async_session)
+    user_id: int, transaction: RequestTransactionModel, session: AsyncSession = Depends(get_session)
 ):
     if user_id < 0:
         raise BadRequestDataException(
@@ -109,9 +109,7 @@ async def post_transaction(
 
 
 @router.patch("/{user_id}/transactions/{transaction_id}", response_model=typing.Optional[TransactionModel] | None)
-async def patch_rollback_transaction(
-    user_id: int, transaction_id: int, session: AsyncSession = Depends(get_async_session)
-):
+async def patch_rollback_transaction(user_id: int, transaction_id: int, session: AsyncSession = Depends(get_session)):
     if user_id < 0 or transaction_id < 0:
         raise BadRequestDataException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unprocessable data in request"

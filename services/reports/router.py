@@ -5,7 +5,7 @@ from datetime import timedelta
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import get_async_session
+from app.db.session import get_session
 from queries import (
     get_not_rollbacked_deposit_amount,
     get_not_rollbacked_transactions_count,
@@ -20,7 +20,7 @@ router = APIRouter()
 
 
 @router.get("/transactions/analysis", response_model=typing.Optional[list] | None, status_code=status.HTTP_200_OK)
-async def get_transaction_analysis(session: AsyncSession = Depends(get_async_session)) -> typing.List[dict]:
+async def get_transaction_analysis(session: AsyncSession = Depends(get_session)) -> typing.List[dict]:
     dt_gt = datetime.datetime.utcnow().date() - timedelta(weeks=1) + timedelta(days=1)
     dt_lt = datetime.datetime.utcnow().date()
     results = []

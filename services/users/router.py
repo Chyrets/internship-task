@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import get_async_session
+from app.db.session import get_session
 from db_models import User, UserBalance
 from exceptions import (
     BadRequestDataException,
@@ -31,7 +31,7 @@ async def get_users(
     user_id: typing.Optional[int] = None,
     email: typing.Optional[str] = None,
     user_status: typing.Optional[str] = None,
-    session: AsyncSession = Depends(get_async_session),
+    session: AsyncSession = Depends(get_session),
 ) -> typing.List[ResponseUserModel]:
     q = select(User).order_by(User.created.desc())
     if user_id is not None:
@@ -56,7 +56,7 @@ async def get_users(
 
 
 @router.post("/users", status_code=status.HTTP_200_OK)
-async def post_user(user: RequestUserModel, session: AsyncSession = Depends(get_async_session)):
+async def post_user(user: RequestUserModel, session: AsyncSession = Depends(get_session)):
     email = user.email.strip()
     email = "".join([x for x in email if x != " "])
     if len(email) == 0:
@@ -83,7 +83,7 @@ async def post_user(user: RequestUserModel, session: AsyncSession = Depends(get_
 
 
 @router.patch("/users/{user_id}", response_model=typing.Optional[UserModel] | None)
-async def patch_user(user_id: int, user: RequestUserUpdateModel, session: AsyncSession = Depends(get_async_session)):
+async def patch_user(user_id: int, user: RequestUserUpdateModel, session: AsyncSession = Depends(get_session)):
     if user_id < 0:
         raise BadRequestDataException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unprocessable data in request"
