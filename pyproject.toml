@@ -12,12 +12,16 @@ httpx = "^0.25.0"
 fastapi = "^0.115.6"
 sqlalchemy = "^2.0.37"
 aiosqlite = "^0.20.0"
-
+asyncpg = "^0.30.0"
+alembic = "^1.14.0"
+pydantic-settings = "^2.6.0"
+taskiq = "^0.11.0"
+taskiq-redis = "^1.0.0"
+taskiq-fastapi = "^0.3.0"
+redis = "^5.2.0"
 
 [tool.poetry.group.dev.dependencies]
 faker = "^19.10.0"
-pylint = "^3.0.1"
-pylint-pydantic = "^0.3.0"
 pytest = "^7.4.2"
 pytest-alembic = "^0.10.7"
 pytest-asyncio = "^0.21.1"
@@ -27,11 +31,31 @@ pytest-httpx = "^0.26.0"
 pytest-mock = "^3.11.1"
 pytest-mock-server = "^0.3.0"
 pytest-xdist = "^3.3.1"
-
+pre-commit = "^4.0.0"
+black = "^24.10.0"
+ruff = "^0.9.0"
 
 [build-system]
 requires = ["poetry-core"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.black]
-line-length = "120"
+line-length = 120
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E203"]
+
+[tool.ruff.lint.per-file-ignores]
+"main.py" = ["F403", "F405"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "services", "libs", "tests"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
