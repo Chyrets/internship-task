@@ -21,7 +21,7 @@ EXCHANGE_RATES_TO_USD = {
 
 
 async def get_registered_users_count(session: AsyncSession, dt_gt: date, dt_lt: date):
-    q = select(User).where((func.date(User.created >= dt_gt)) & (func.date(User.created) <= dt_lt))
+    q = select(User).where((func.date(User.created_at >= dt_gt)) & (func.date(User.created_at) <= dt_lt))
     registered_users = await session.execute(q)
     registered_users = registered_users.fetchall()
     return len(registered_users)
@@ -29,7 +29,7 @@ async def get_registered_users_count(session: AsyncSession, dt_gt: date, dt_lt: 
 
 async def get_registered_and_deposit_users_count(session: AsyncSession, dt_gt: date, dt_lt: date):
     result = 0
-    q = select(User).where((func.date(User.created) >= dt_gt) & (func.date(User.created) <= dt_lt))
+    q = select(User).where((func.date(User.created_at) >= dt_gt) & (func.date(User.created_at) <= dt_lt))
     registered_users = await session.execute(q)
     registered_users = registered_users.scalars()
     for user in registered_users:
@@ -48,7 +48,7 @@ async def get_registered_and_deposit_users_count(session: AsyncSession, dt_gt: d
 
 async def get_registered_and_not_rollbacked_deposit_users_count(session: AsyncSession, dt_gt: date, dt_lt: date):
     result = 0
-    q = select(User).where((func.date(User.created >= dt_gt)) & (func.date(User.created) <= dt_lt))
+    q = select(User).where((func.date(User.created_at >= dt_gt)) & (func.date(User.created_at) <= dt_lt))
     registered_users = await session.execute(q)
     registered_users = registered_users.scalars()
     for user in registered_users:
