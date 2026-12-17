@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Numeric, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -28,12 +28,15 @@ class User(Base):
 
 class UserBalance(Base):
     __tablename__ = "user_balance"
-    __table_args__ = (UniqueConstraint("user_id", "currency", name="user_balance_user_currency_unique"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "currency", name="user_balance_user_currency_unique"),
+        CheckConstraint("amount >= 0", name="user_balance_amount_non_negative"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("user.id"))
-    currency: Mapped[str | None] = mapped_column(String)
-    amount: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
+    currency: Mapped[str] = mapped_column(String)
+    amount: Mapped[Decimal] = mapped_column(Numeric(20, 8))
     created: Mapped[datetime | None] = mapped_column(DateTime)
 
     owner: Mapped["User"] = relationship(back_populates="user_balance")
