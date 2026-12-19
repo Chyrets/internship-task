@@ -87,7 +87,7 @@ async def post_transaction(
         select(UserBalance).where((UserBalance.user_id == user_id) & (UserBalance.currency == transaction.currency))
     )
     db_user_balance = db_user_balance.scalar()
-    if float(db_user_balance.amount) + transaction.amount < 0:
+    if db_user_balance.amount + transaction.amount < 0:
         raise NegativeBalanceException(status_code=status.HTTP_400_BAD_REQUEST, detail="Negative balance")
 
     await session.execute(
