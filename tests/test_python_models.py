@@ -3,7 +3,18 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from python_models import RequestTransactionModel, ResponseUserBalanceModel, UserBalanceModel
+from python_models import RequestTransactionModel, RequestUserModel, ResponseUserBalanceModel, UserBalanceModel
+
+
+@pytest.mark.parametrize("email", [" A@B.com ", " A @ B.com ", "a@b.com"])
+def test_user_email_is_normalized(email):
+    assert RequestUserModel(email=email).email == "a@b.com"
+
+
+@pytest.mark.parametrize("email", ["", "   ", " \t \n "])
+def test_user_email_cannot_be_empty(email):
+    with pytest.raises(ValidationError, match="Email cannot be empty"):
+        RequestUserModel(email=email)
 
 
 def test_transaction_amount_keeps_decimal_precision():

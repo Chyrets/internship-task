@@ -32,6 +32,14 @@ class TransactionStatusEnum(StrEnum):
 class RequestUserModel(BaseModel):
     email: str
 
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, email: str) -> str:
+        email = email.strip().replace(" ", "").lower()
+        if not email:
+            raise ValueError("Email cannot be empty")
+        return email
+
 
 class RequestUserUpdateModel(BaseModel):
     status: UserStatusEnum

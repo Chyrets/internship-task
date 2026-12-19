@@ -57,12 +57,6 @@ async def get_users(
 
 @router.post("/users", status_code=status.HTTP_200_OK)
 async def post_user(user: RequestUserModel, session: AsyncSession = Depends(get_session)):
-    email = user.email.strip()
-    email = "".join([x for x in email if x != " "])
-    if len(email) == 0:
-        raise BadRequestDataException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Email can't consist entirely of spaces"
-        )
     db_user = await session.execute(select(User).where(User.email == user.email))
     if db_user.scalar():
         raise UserAlreadyExistsException(
