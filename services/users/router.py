@@ -33,7 +33,7 @@ async def get_users(
     user_status: typing.Optional[str] = None,
     session: AsyncSession = Depends(get_session),
 ) -> typing.List[ResponseUserModel]:
-    q = select(User).order_by(User.created.desc())
+    q = select(User).order_by(User.created_at.desc())
     if user_id is not None:
         q = q.where(User.id == user_id)
     if email is not None:
@@ -45,7 +45,7 @@ async def get_users(
     results = []
     for user in users:
         result = ResponseUserModel(
-            id=user.id, email=user.email, status=UserStatusEnum(user.status), created=user.created
+            id=user.id, email=user.email, status=UserStatusEnum(user.status), created=user.created_at
         )
         balances = await session.execute(select(UserBalance).where(UserBalance.user_id == user.id))
         balances = balances.scalars()
@@ -68,7 +68,7 @@ async def post_user(user: RequestUserModel, session: AsyncSession = Depends(get_
         raise UserAlreadyExistsException(
             status_code=status.HTTP_409_CONFLICT, detail="User with email=`{0}` already exists".format(user.email)
         )
-    db_user = User(email=user.email, status="ACTIVE", created=datetime.datetime.utcnow())
+    db_user = User(email=user.email, status="ACTIVE", created_at=datetime.datetime.now(datetime.timezone.utc))
     session.add(db_user)
     await session.commit()
     currencies = list({str(x) for x in CurrencyEnum})
@@ -78,7 +78,9 @@ async def post_user(user: RequestUserModel, session: AsyncSession = Depends(get_
         await session.commit()
     result = await session.execute(select(User).where(User.email == user.email))
     result = result.scalar()
-    result = UserModel(id=result.id, email=result.email, status=UserStatusEnum(result.status), created=result.created)
+    result = UserModel(
+        id=result.id, email=result.email, status=UserStatusEnum(result.status), created=result.created_at
+    )
     return result
 
 
@@ -106,5 +108,5 @@ async def patch_user(user_id: int, user: RequestUserUpdateModel, session: AsyncS
     await session.commit()
     user = await session.execute(select(User).where(User.id == user_id))
     user = user.scalar()
-    result = UserModel(id=user.id, email=user.email, status=UserStatusEnum(user.status), created=user.created)
+    result = UserModel(id=user.id, email=user.email, status=UserStatusEnum(user.status), created=user.created_at)
     return result

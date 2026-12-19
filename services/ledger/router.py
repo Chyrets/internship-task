@@ -29,7 +29,7 @@ async def get_transactions(
     user_id: typing.Optional[int] = None,
     session: AsyncSession = Depends(get_session),
 ) -> typing.List[TransactionModel]:
-    q = select(Transaction).order_by(Transaction.created.desc())
+    q = select(Transaction).order_by(Transaction.created_at.desc())
     if user_id:
         q = q.where(Transaction.user_id == user_id)
 
@@ -44,7 +44,7 @@ async def get_transactions(
                 "currency": CurrencyEnum(t.currency),
                 "amount": t.amount,
                 "status": TransactionStatusEnum(t.status),
-                "created": t.created,
+                "created": t.created_at,
             }
         )
         results.append(result)
@@ -101,7 +101,7 @@ async def post_transaction(
                 "currency": transaction.currency,
                 "amount": transaction.amount,
                 "status": "PROCESSED",
-                "created": datetime.datetime.utcnow(),
+                "created_at": datetime.datetime.now(datetime.timezone.utc),
             }
         )
     )
