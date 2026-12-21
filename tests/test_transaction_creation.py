@@ -1,0 +1,137 @@
+import asyncio
+import os
+from decimal import Decimal
+from uuid import uuid4
+
+import httpx
+import pytest
+import pytest_asyncio
+from sqlalchemy import JSON, MetaData, event, func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.schema import CreateSchema, DropSchema
+
+from app.db.session import get_session
+from app.main import create_app
+from db_models import IdempotencyKey, Transaction, User, UserBalance
+
+POSTGRES_URL = os.getenv("TEST_DATABASE_URL")
+
+
+@pytest_asyncio.fixture
+async def ledger(request, tmp_path):
+    postgres = getattr(request, "param", False)
+    if postgres and not POSTGRES_URL:
+        pytest.skip("Set TEST_DATABASE_URL to an async PostgreSQL test database")
+
+    schema = f"test_ledger_{uuid4().hex}" if postgres else None
+    url = POSTGRES_URL if postgres else f"sqlite+aiosqlite:///{tmp_path / 'ledger.db'}"
+    engine = create_async_engine(url, execution_options={"schema_translate_map": {None: schema}})
+    metadata = MetaData()
+    for model in (User, UserBalance, Transaction, IdempotencyKey):
+        model.__table__.to_metadata(metadata)
+    if not postgres:
+        metadata.tables["idempotency_key"].c.response_body.type = JSON()
+
+    try:
+        async with engine.begin() as connection:
+            if schema:
+                await connection.execute(CreateSchema(schema))
+            await connection.run_sync(metadata.create_all)
+
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        app = create_app()
+
+        async def override_session():
+            async with sessions() as session:
+                yield session
+
+        app.dependency_overrides[get_session] = override_session
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            registration = await client.post("/users", json={"email": "ledger@example.com"})
+            assert registration.status_code == 201
+            yield client, sessions, registration.json()["id"]
+    finally:
+        try:
+            if schema:
+                async with engine.begin() as connection:
+                    await connection.execute(DropSchema(schema, cascade=True, if_exists=True))
+        finally:
+            await engine.dispose()
+
+
+async def post_transaction(client, user_id, amount, key=None):
+    return await client.post(
+        f"/users/{user_id}/transactions",
+        json={"currency": "USD", "amount": amount},
+        headers={"Idempotency-Key": key} if key is not None else {},
+    )
+
+
+async def ledger_state(sessions, user_id):
+    async with sessions() as session:
+        balance = await session.scalar(
+            select(UserBalance.amount).where(UserBalance.user_id == user_id, UserBalance.currency == "USD")
+        )
+        transactions = await session.scalar(select(func.count()).select_from(Transaction))
+        keys = await session.scalar(select(func.count()).select_from(IdempotencyKey))
+    return balance, transactions, keys
+
+
+async def test_create_transaction_and_replay(ledger):
+    client, sessions, user_id = ledger
+    deposit = await post_transaction(client, user_id, "10.12345678", "deposit")
+    assert deposit.status_code == 201
+    assert deposit.json()["status"] == "PROCESSED"
+    assert deposit.json()["amount"] == "10.12345678"
+
+    withdrawal = await post_transaction(client, user_id, "-4.12345678", "withdrawal")
+    assert withdrawal.status_code == 201
+    assert (await post_transaction(client, user_id, "-7", "overdraw")).status_code == 400
+
+    replay = await post_transaction(client, user_id, "10.12345678", "deposit")
+    assert replay.status_code == 201
+    assert replay.json() == deposit.json()
+    assert (await post_transaction(client, user_id, "11", "deposit")).status_code == 409
+    assert await ledger_state(sessions, user_id) == (Decimal("6"), 2, 2)
+
+
+async def test_invalid_transactions_leave_ledger_unchanged(ledger):
+    client, sessions, user_id = ledger
+    assert (await post_transaction(client, user_id, "1")).status_code == 400
+    assert (await post_transaction(client, user_id, "0", "zero")).status_code == 422
+    assert (await post_transaction(client, user_id, "0.000000001", "tiny")).status_code == 422
+    assert (await post_transaction(client, user_id + 1, "1", "missing")).status_code == 404
+    assert (await client.patch(f"/users/{user_id}", json={"status": "BLOCKED"})).status_code == 200
+    assert (await post_transaction(client, user_id, "1", "blocked")).status_code == 403
+    assert await ledger_state(sessions, user_id) == (Decimal("0"), 0, 0)
+
+
+async def test_failed_replay_record_rolls_back_balance_and_transaction(ledger):
+    client, sessions, user_id = ledger
+    def fail_key_insert(mapper, connection, target):
+        raise RuntimeError("idempotency insert failed")
+
+    event.listen(IdempotencyKey, "before_insert", fail_key_insert)
+    try:
+        with pytest.raises(RuntimeError, match="idempotency insert failed"):
+            await post_transaction(client, user_id, "10", "deposit")
+    finally:
+        event.remove(IdempotencyKey, "before_insert", fail_key_insert)
+
+    assert await ledger_state(sessions, user_id) == (Decimal("0"), 0, 0)
+    assert (await post_transaction(client, user_id, "10", "deposit")).status_code == 201
+
+
+@pytest.mark.parametrize("ledger", [True], indirect=True)
+async def test_concurrent_withdrawals_and_replays_on_postgres(ledger):
+    client, sessions, user_id = ledger
+    deposits = await asyncio.gather(*(post_transaction(client, user_id, "10", "deposit") for _ in range(2)))
+    assert [response.status_code for response in deposits] == [201, 201]
+    assert deposits[0].json() == deposits[1].json()
+
+    withdrawals = await asyncio.gather(
+        post_transaction(client, user_id, "-7", "withdrawal-a"),
+        post_transaction(client, user_id, "-7", "withdrawal-b"),
+    )
+    assert sorted(response.status_code for response in withdrawals) == [201, 400]
+    assert await ledger_state(sessions, user_id) == (Decimal("3"), 2, 2)

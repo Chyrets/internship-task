@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 class CurrencyEnum(StrEnum):
@@ -81,7 +81,7 @@ class UserBalanceModel(BaseModel):
 
 class RequestTransactionModel(BaseModel):
     currency: CurrencyEnum
-    amount: Decimal
+    amount: Decimal = Field(max_digits=20, decimal_places=8)
 
 
 class TransactionModel(BaseModel):

@@ -1,12 +1,14 @@
 import datetime
 import typing
+from hashlib import sha256
 
-from fastapi import APIRouter, Depends, status
-from sqlalchemy import insert, select, update
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi.responses import JSONResponse
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session
-from db_models import Transaction, User, UserBalance
+from db_models import IdempotencyKey, Transaction, TransactionStatus, User, UserBalance, UserStatus
 from exceptions import (
     BadRequestDataException,
     CreateTransactionForBlockedUserException,
@@ -52,60 +54,91 @@ async def get_transactions(
 
 
 @router.post(
-    "/{user_id}/transactions",
-    response_model=typing.Optional[TransactionModel] | None,
-    status_code=status.HTTP_200_OK,
+    "/users/{user_id}/transactions",
+    response_model=TransactionModel,
+    status_code=status.HTTP_201_CREATED,
 )
 async def post_transaction(
-    user_id: int, transaction: RequestTransactionModel, session: AsyncSession = Depends(get_session)
+    user_id: int,
+    transaction: RequestTransactionModel,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    idempotency_key: typing.Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
-    if user_id < 0:
-        raise BadRequestDataException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unprocessable data in request"
+    if not idempotency_key or not idempotency_key.strip():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Idempotency-Key is required")
+    operation = "create_transaction"
+    request_hash = sha256(f"{request.method}\n{request.url.path}\n".encode() + await request.body()).hexdigest()
+
+    # Serialize creates and status changes for this user before checking for a replay.
+    db_user = await session.scalar(select(User).where(User.id == user_id).with_for_update())
+    if db_user is None:
+        raise UserNotExistsException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User with id=`{0}` does not exist".format(user_id)
         )
-    if transaction.currency not in {str(x) for x in CurrencyEnum}:
-        raise BadRequestDataException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Currency does not exist"
+    saved = await session.scalar(
+        select(IdempotencyKey).where(
+            IdempotencyKey.user_id == user_id,
+            IdempotencyKey.key == idempotency_key,
+            IdempotencyKey.operation == operation,
         )
+    )
+    if saved is not None:
+        if saved.request_hash != request_hash:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Idempotency-Key was already used with a different request")
+        return JSONResponse(content=saved.response_body, status_code=saved.response_status)
+
     if transaction.amount == 0:
         raise BadRequestDataException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Transaction can not have zero amount"
         )
 
-    db_user = await session.execute(select(User).where(User.id == user_id))
-    db_user = db_user.scalar()
-    if not db_user:
-        raise UserNotExistsException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="User with id=`{0}` does not exist".format(user_id)
-        )
-    if db_user.status != "ACTIVE":
+    if db_user.status == UserStatus.BLOCKED:
         raise CreateTransactionForBlockedUserException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="User with id=`{0}` is blocked".format(user_id)
+            status_code=status.HTTP_403_FORBIDDEN, detail="User with id=`{0}` is blocked".format(user_id)
         )
 
-    db_user_balance = await session.execute(
-        select(UserBalance).where((UserBalance.user_id == user_id) & (UserBalance.currency == transaction.currency))
+    new_amount = UserBalance.amount + transaction.amount
+    updated_amount = await session.scalar(
+        update(UserBalance)
+        .where(UserBalance.user_id == user_id, UserBalance.currency == transaction.currency, new_amount >= 0)
+        .values(amount=new_amount)
+        .returning(UserBalance.amount)
     )
-    db_user_balance = db_user_balance.scalar()
-    if db_user_balance.amount + transaction.amount < 0:
+    if updated_amount is None:
         raise NegativeBalanceException(status_code=status.HTTP_400_BAD_REQUEST, detail="Negative balance")
 
-    await session.execute(
-        update(UserBalance).values(**{"amount": transaction.amount}).where(UserBalance.id == db_user_balance.id)
+    created_at = datetime.datetime.now(datetime.timezone.utc)
+    entry = Transaction(
+        user_id=user_id,
+        currency=transaction.currency.value,
+        amount=transaction.amount,
+        status=TransactionStatus.PROCESSED,
+        created_at=created_at,
     )
-    await session.commit()
-    await session.execute(
-        insert(Transaction).values(
-            **{
-                "user_id": db_user.id,
-                "currency": transaction.currency,
-                "amount": transaction.amount,
-                "status": "PROCESSED",
-                "created_at": datetime.datetime.now(datetime.timezone.utc),
-            }
+    session.add(entry)
+    await session.flush()
+    response = TransactionModel(
+        id=entry.id,
+        user_id=user_id,
+        currency=transaction.currency,
+        amount=transaction.amount,
+        status=TransactionStatusEnum.processed,
+        created=created_at,
+    )
+    session.add(
+        IdempotencyKey(
+            user_id=user_id,
+            key=idempotency_key,
+            operation=operation,
+            request_hash=request_hash,
+            response_status=status.HTTP_201_CREATED,
+            response_body=response.model_dump(mode="json"),
+            created_at=created_at,
         )
     )
     await session.commit()
+    return response
 
 
 @router.patch("/{user_id}/transactions/{transaction_id}", response_model=typing.Optional[TransactionModel] | None)
