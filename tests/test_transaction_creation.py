@@ -135,3 +135,70 @@ async def test_concurrent_withdrawals_and_replays_on_postgres(ledger):
     )
     assert sorted(response.status_code for response in withdrawals) == [201, 400]
     assert await ledger_state(sessions, user_id) == (Decimal("3"), 2, 2)
+
+
+async def test_rollback_refunds_withdrawal_and_reverses_deposit(ledger):
+    client, sessions, user_id = ledger
+    deposit = (await post_transaction(client, user_id, "10", "deposit")).json()
+    withdrawal = (await post_transaction(client, user_id, "-4", "withdrawal")).json()
+    deposit_path = f"/{user_id}/transactions/{deposit['id']}"
+    withdrawal_path = f"/{user_id}/transactions/{withdrawal['id']}"
+    headers = {"Idempotency-Key": "withdrawal"}
+
+    assert (await client.patch(deposit_path, headers={"Idempotency-Key": "deposit"})).status_code == 400
+    assert await ledger_state(sessions, user_id) == (Decimal("6"), 2, 2)
+    assert (await client.patch(withdrawal_path)).status_code == 400
+
+    rolled_back = await client.patch(withdrawal_path, headers=headers)
+    assert rolled_back.status_code == 200
+    assert rolled_back.json()["status"] == "ROLLBACKED"
+    assert await ledger_state(sessions, user_id) == (Decimal("10"), 2, 3)
+    listing = (await client.get("/transactions")).json()
+    assert {entry["id"]: entry["status"] for entry in listing} == {
+        deposit["id"]: "PROCESSED",
+        withdrawal["id"]: "ROLLBACKED",
+    }
+
+    replay = await client.patch(withdrawal_path, headers=headers)
+    assert replay.status_code == 200
+    assert replay.json() == rolled_back.json()
+    assert (await client.patch(deposit_path, headers=headers)).status_code == 409
+    assert (await client.patch(withdrawal_path, headers={"Idempotency-Key": "again"})).status_code == 400
+
+    assert (await client.patch(deposit_path, headers={"Idempotency-Key": "deposit"})).status_code == 200
+    assert await ledger_state(sessions, user_id) == (Decimal("0"), 2, 4)
+
+
+async def test_rollback_checks_user_and_transaction(ledger):
+    client, sessions, user_id = ledger
+    other = (await client.post("/users", json={"email": "other@example.com"})).json()
+    deposit = (await post_transaction(client, user_id, "10", "deposit")).json()
+    headers = {"Idempotency-Key": "rollback"}
+    path = f"/{user_id}/transactions/{deposit['id']}"
+
+    assert (await client.patch(f"/999/transactions/{deposit['id']}", headers=headers)).status_code == 404
+    assert (await client.patch(f"/{user_id}/transactions/999", headers=headers)).status_code == 404
+    assert (await client.patch(f"/{other['id']}/transactions/{deposit['id']}", headers=headers)).status_code == 400
+    assert (await client.patch(f"/users/{user_id}", json={"status": "BLOCKED"})).status_code == 200
+    assert (await client.patch(path, headers=headers)).status_code == 403
+    assert await ledger_state(sessions, user_id) == (Decimal("10"), 1, 1)
+
+    assert (await client.patch(f"/users/{user_id}", json={"status": "ACTIVE"})).status_code == 200
+    assert (await client.patch(path, headers=headers)).status_code == 200
+
+
+async def test_transaction_listing_filters_and_paginates(ledger):
+    client, _, user_id = ledger
+    other = (await client.post("/users", json={"email": "other@example.com"})).json()
+    first = (await post_transaction(client, user_id, "1", "first")).json()
+    second = (await post_transaction(client, other["id"], "2", "second")).json()
+    third = (await post_transaction(client, user_id, "3", "third")).json()
+
+    listing = await client.get("/transactions")
+    assert listing.status_code == 200
+    assert [entry["id"] for entry in listing.json()] == [third["id"], second["id"], first["id"]]
+    page = await client.get("/transactions", params={"user_id": user_id, "limit": 1, "offset": 1})
+    assert [entry["id"] for entry in page.json()] == [first["id"]]
+    assert (await client.get("/transactions", params={"user_id": 0})).json() == []
+    assert (await client.get("/transactions", params={"limit": 0})).status_code == 422
+    assert (await client.get("/transactions", params={"offset": -1})).status_code == 422
