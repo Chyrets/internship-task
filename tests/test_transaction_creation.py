@@ -13,13 +13,14 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from app.db.session import get_session
 from app.main import create_app
 from db_models import IdempotencyKey, Transaction, User, UserBalance
+from python_models import CurrencyEnum
 
 POSTGRES_URL = os.getenv("TEST_DATABASE_URL")
 
 
-@pytest_asyncio.fixture
+@pytest_asyncio.fixture(params=[False, True], ids=["sqlite", "postgres"])
 async def ledger(request, tmp_path):
-    postgres = getattr(request, "param", False)
+    postgres = request.param
     if postgres and not POSTGRES_URL:
         pytest.skip("Set TEST_DATABASE_URL to an async PostgreSQL test database")
 
@@ -83,9 +84,11 @@ async def test_create_transaction_and_replay(ledger):
     assert deposit.status_code == 201
     assert deposit.json()["status"] == "PROCESSED"
     assert deposit.json()["amount"] == "10.12345678"
+    assert await ledger_state(sessions, user_id) == (Decimal("10.12345678"), 1, 1)
 
     withdrawal = await post_transaction(client, user_id, "-4.12345678", "withdrawal")
     assert withdrawal.status_code == 201
+    assert await ledger_state(sessions, user_id) == (Decimal("6"), 2, 2)
     assert (await post_transaction(client, user_id, "-7", "overdraw")).status_code == 400
 
     replay = await post_transaction(client, user_id, "10.12345678", "deposit")
@@ -108,6 +111,7 @@ async def test_invalid_transactions_leave_ledger_unchanged(ledger):
 
 async def test_failed_replay_record_rolls_back_balance_and_transaction(ledger):
     client, sessions, user_id = ledger
+
     def fail_key_insert(mapper, connection, target):
         raise RuntimeError("idempotency insert failed")
 
@@ -122,7 +126,24 @@ async def test_failed_replay_record_rolls_back_balance_and_transaction(ledger):
     assert (await post_transaction(client, user_id, "10", "deposit")).status_code == 201
 
 
-@pytest.mark.parametrize("ledger", [True], indirect=True)
+@pytest.mark.parametrize("ledger", [True], ids=["postgres"], indirect=True)
+async def test_registration_normalizes_email_and_creates_ten_wallets_on_postgres(ledger):
+    client, sessions, _ = ledger
+    registration = await client.post("/users", json={"email": " A@B.com "})
+    assert registration.status_code == 201
+    assert registration.json()["email"] == "a@b.com"
+    assert (await client.post("/users", json={"email": "a@b.com"})).status_code == 409
+
+    user_id = registration.json()["id"]
+    async with sessions() as session:
+        wallets = (await session.scalars(select(UserBalance).where(UserBalance.user_id == user_id))).all()
+        assert len(wallets) == 10
+        assert {wallet.currency for wallet in wallets} == {currency.value for currency in CurrencyEnum}
+        assert all(wallet.amount == Decimal("0") for wallet in wallets)
+        assert await session.scalar(select(func.count()).select_from(User).where(User.email == "a@b.com")) == 1
+
+
+@pytest.mark.parametrize("ledger", [True], ids=["postgres"], indirect=True)
 async def test_concurrent_withdrawals_and_replays_on_postgres(ledger):
     client, sessions, user_id = ledger
     deposits = await asyncio.gather(*(post_transaction(client, user_id, "10", "deposit") for _ in range(2)))
@@ -181,10 +202,13 @@ async def test_rollback_checks_user_and_transaction(ledger):
     assert (await client.patch(f"/{other['id']}/transactions/{deposit['id']}", headers=headers)).status_code == 400
     assert (await client.patch(f"/users/{user_id}", json={"status": "BLOCKED"})).status_code == 200
     assert (await client.patch(path, headers=headers)).status_code == 403
+    assert (await post_transaction(client, user_id, "2", "while-blocked")).status_code == 403
     assert await ledger_state(sessions, user_id) == (Decimal("10"), 1, 1)
 
     assert (await client.patch(f"/users/{user_id}", json={"status": "ACTIVE"})).status_code == 200
+    assert (await post_transaction(client, user_id, "2", "while-blocked")).status_code == 201
     assert (await client.patch(path, headers=headers)).status_code == 200
+    assert await ledger_state(sessions, user_id) == (Decimal("2"), 2, 3)
 
 
 async def test_transaction_listing_filters_and_paginates(ledger):

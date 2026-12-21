@@ -17,11 +17,12 @@ def test_user_email_cannot_be_empty(email):
         RequestUserModel(email=email)
 
 
-def test_transaction_amount_keeps_decimal_precision():
-    transaction = RequestTransactionModel(currency="USD", amount="123456789.12345678")
+@pytest.mark.parametrize("amount", ["123456789.12345678", "-123456789.12345678"])
+def test_transaction_amount_keeps_decimal_precision_and_sign(amount):
+    transaction = RequestTransactionModel(currency="USD", amount=amount)
 
-    assert transaction.amount == Decimal("123456789.12345678")
-    assert transaction.model_dump(mode="json")["amount"] == "123456789.12345678"
+    assert transaction.amount == Decimal(amount)
+    assert transaction.model_dump(mode="json")["amount"] == amount
 
 
 @pytest.mark.parametrize("amount", ["0", "1.25", None])
