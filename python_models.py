@@ -1,9 +1,9 @@
 import typing
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 
-from pydantic import BaseModel
-from pydantic.v1 import root_validator
+from pydantic import BaseModel, field_validator
 
 
 class CurrencyEnum(StrEnum):
@@ -32,6 +32,14 @@ class TransactionStatusEnum(StrEnum):
 class RequestUserModel(BaseModel):
     email: str
 
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, email: str) -> str:
+        email = email.strip().replace(" ", "").lower()
+        if not email:
+            raise ValueError("Email cannot be empty")
+        return email
+
 
 class RequestUserUpdateModel(BaseModel):
     status: UserStatusEnum
@@ -39,7 +47,7 @@ class RequestUserUpdateModel(BaseModel):
 
 class ResponseUserBalanceModel(BaseModel):
     currency: typing.Optional[CurrencyEnum] = None
-    amount: typing.Optional[float] = None
+    amount: typing.Optional[Decimal] = None
 
 
 class ResponseUserModel(BaseModel):
@@ -61,26 +69,25 @@ class UserBalanceModel(BaseModel):
     id: typing.Optional[int]
     user_id: typing.Optional[int] = None
     currency: typing.Optional[CurrencyEnum] = None
-    amount: typing.Optional[float] = None
+    amount: typing.Optional[Decimal] = None
 
-    @root_validator(pre=True)
-    def validate_not_negative(self, values):
-        if "amount" in values and values.get("amount"):
-            if values["amount"] < 0:
-                raise ValueError("Amount cannot be negative")
-
-        return values
+    @field_validator("amount")
+    @classmethod
+    def validate_not_negative(cls, amount: Decimal | None) -> Decimal | None:
+        if amount is not None and amount < 0:
+            raise ValueError("Amount cannot be negative")
+        return amount
 
 
 class RequestTransactionModel(BaseModel):
     currency: CurrencyEnum
-    amount: float
+    amount: Decimal
 
 
 class TransactionModel(BaseModel):
     id: typing.Optional[int]
     user_id: typing.Optional[int] = None
     currency: typing.Optional[CurrencyEnum] = None
-    amount: typing.Optional[float] = None
+    amount: typing.Optional[Decimal] = None
     status: typing.Optional[TransactionStatusEnum] = None
     created: typing.Optional[datetime] = None
