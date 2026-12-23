@@ -1,0 +1,60 @@
+x-postgres-environment: &postgres-environment
+  POSTGRES_DB: ${POSTGRES_DB:-internship_task}
+  POSTGRES_USER: ${POSTGRES_USER:-postgres}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+
+x-app: &app
+  image: "${COMPOSE_PROJECT_NAME}-api"
+  environment:
+    <<: *postgres-environment
+    POSTGRES_HOST: db
+
+services:
+  db:
+    image: postgres:17
+    environment: *postgres-environment
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 2s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  migrate:
+    <<: *app
+    pull_policy: never
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["alembic", "upgrade", "head"]
+
+  api:
+    <<: *app
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          from urllib.request import urlopen
+
+          with urlopen('http://127.0.0.1:7999/users?limit=1', timeout=2):
+              pass
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 2s
+    ports:
+      - "127.0.0.1:${API_PORT:-7999}:7999"
+
+volumes:
+  postgres_data:
