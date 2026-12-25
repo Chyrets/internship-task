@@ -1,4 +1,4 @@
-FROM python:3.12-slim AS dependencies
+FROM python:3.15-slim AS dependencies
 
 ENV PIP_NO_CACHE_DIR=1 \
     POETRY_NO_INTERACTION=1 \
@@ -13,7 +13,7 @@ RUN python -m venv /opt/poetry \
     && python -m venv "$VIRTUAL_ENV" \
     && /opt/poetry/bin/poetry install --only main --no-root
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
