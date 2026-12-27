@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "sqlite+aiosqlite:///db.sqlite3"
+    redis_url: str = "redis://localhost:6379/0"
     postgres_host: str | None = None
     postgres_db: str = "internship_task"
     postgres_user: str = "postgres"

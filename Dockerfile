@@ -25,7 +25,7 @@ COPY --from=dependencies /opt/venv /opt/venv
 COPY app/ app/
 COPY services/ services/
 COPY alembic/ alembic/
-COPY alembic.ini db_models.py exceptions.py python_models.py queries.py ./
+COPY alembic.ini db_models.py exceptions.py python_models.py ./
 
 RUN useradd --no-create-home --shell /usr/sbin/nologin api
 USER api

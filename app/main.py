@@ -6,14 +6,23 @@ from fastapi import FastAPI
 from app.db.session import sessionmanager
 from services.ledger.router import router as ledger_router
 from services.reports.router import router as reports_router
+from services.reports.tasks import broker
 from services.users.router import router as users_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     sessionmanager.init()
-    yield
-    await sessionmanager.close()
+    try:
+        if not broker.is_worker_process:
+            await broker.startup()
+        try:
+            yield
+        finally:
+            if not broker.is_worker_process:
+                await broker.shutdown()
+    finally:
+        await sessionmanager.close()
 
 
 def create_app() -> FastAPI:
