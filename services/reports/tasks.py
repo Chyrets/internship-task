@@ -2,13 +2,13 @@ import logging
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import select, update
 from taskiq import TaskiqEvents, TaskiqState
 from taskiq_redis import RedisStreamBroker
 
 from app.config import settings
 from app.db.session import sessionmanager
-from db_models import Report, ReportStatus
+from db_models import ReportStatus
+from services.reports.dao import ReportDAO
 from services.reports.queries import weekly_report
 
 logger = logging.getLogger(__name__)
@@ -37,15 +37,12 @@ async def generate_report(report_id: str) -> None:
     report_uuid = UUID(report_id)
     try:
         async with sessionmanager.session() as session:
-            await session.execute(
-                update(Report)
-                .where(Report.id == report_uuid, Report.status == ReportStatus.PENDING)
-                .values(status=ReportStatus.RUNNING)
-            )
+            dao = ReportDAO(session)
+            await dao.mark_running(report_uuid)
             await session.commit()
 
             # RUNNING jobs can be resumed after a worker dies. The row lock serializes redelivery.
-            report = await session.scalar(select(Report).where(Report.id == report_uuid).with_for_update())
+            report = await dao.lock(report_uuid)
             if report is None or report.status != ReportStatus.RUNNING:
                 return
 
@@ -57,14 +54,8 @@ async def generate_report(report_id: str) -> None:
     except Exception:
         logger.exception("Report %s could not be generated", report_id)
         async with sessionmanager.session() as session:
-            await session.execute(
-                update(Report)
-                .where(Report.id == report_uuid, Report.status.in_([ReportStatus.PENDING, ReportStatus.RUNNING]))
-                .values(
-                    status=ReportStatus.FAILED,
-                    finished_at=datetime.now(timezone.utc),
-                    error="Report generation failed",
-                )
+            await ReportDAO(session).mark_failed(
+                report_uuid, "Report generation failed", (ReportStatus.PENDING, ReportStatus.RUNNING)
             )
             await session.commit()
         raise
