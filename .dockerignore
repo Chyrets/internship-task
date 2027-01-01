@@ -3,6 +3,8 @@
 !pyproject.toml
 !app/
 !app/**
+!libs/
+!libs/**
 !services/
 !services/**
 !alembic/

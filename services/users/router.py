@@ -1,22 +1,27 @@
 import datetime
+import logging
 import typing
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.session import get_session
-from db_models import User, UserBalance
+from app.events import dispatch_event
+from db_models import OutboxStatus, User, UserStatus
 from exceptions import (
     UserAlreadyActiveException,
     UserAlreadyBlockedException,
     UserAlreadyExistsException,
     UserNotExistsException,
 )
+from libs.contracts import EventType
+from libs.outbox import append_event
+from libs.outbox.relay import publish_new_event
 from python_models import (
-    CurrencyEnum,
     RequestUserModel,
     RequestUserUpdateModel,
     ResponseUserModel,
@@ -24,6 +29,7 @@ from python_models import (
     UserStatusEnum,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -59,46 +65,71 @@ async def get_users(
     ]
 
 
-@router.post("/users", response_model=UserModel, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/users",
+    response_model=UserModel,
+    status_code=status.HTTP_201_CREATED,
+    responses={503: {"description": "User saved. Wallets are unavailable."}},
+)
 async def post_user(user: RequestUserModel, session: AsyncSession = Depends(get_session)):
     created_at = datetime.datetime.now(datetime.timezone.utc)
-    result = await session.execute(
-        insert(User)
-        .values(email=user.email, status="ACTIVE", created_at=created_at)
-        .on_conflict_do_nothing(index_elements=[User.email])
-        .returning(User.id)
-    )
-    user_id = result.scalar_one_or_none()
-    if user_id is None:
-        raise UserAlreadyExistsException(
-            status_code=status.HTTP_409_CONFLICT, detail="User with email=`{0}` already exists".format(user.email)
+    async with session.begin():
+        user_id = await session.scalar(
+            insert(User)
+            .values(email=user.email, status=UserStatus.ACTIVE, created_at=created_at)
+            .on_conflict_do_nothing(index_elements=[User.email])
+            .returning(User.id)
         )
-    session.add_all(
-        [UserBalance(user_id=user_id, currency=currency.value, amount=0) for currency in CurrencyEnum]
-    )
-    await session.commit()
+        if user_id is None:
+            raise UserAlreadyExistsException(
+                status_code=status.HTTP_409_CONFLICT, detail="User with email=`{0}` already exists".format(user.email)
+            )
+        event_id = append_event(
+            session,
+            EventType.USER_REGISTERED,
+            aggregate_type="user",
+            aggregate_id=user_id,
+            producer="users",
+            payload={"user_id": user_id, "status": UserStatus.ACTIVE.value},
+            occurred_at=created_at,
+        )
+
+    try:
+        delivery = await publish_new_event(session, event_id, dispatch_event)
+    except (SQLAlchemyError, OSError):
+        logger.exception("Could not deliver registration event %s", event_id)
+        delivery = None
+    if delivery != OutboxStatus.PUBLISHED:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"message": "User saved. Wallets are unavailable.", "user_id": user_id},
+        )
     return UserModel(id=user_id, email=user.email, status=UserStatusEnum.ACTIVE, created=created_at)
 
 
 @router.patch("/users/{user_id}", response_model=typing.Optional[UserModel] | None)
 async def patch_user(user_id: int, user: RequestUserUpdateModel, session: AsyncSession = Depends(get_session)):
-    db_user = await session.execute(select(User).where(User.id == user_id).with_for_update())
-    db_user = db_user.scalar()
-    if not db_user:
-        raise UserNotExistsException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="User with id=`{0}` does not exist".format(user_id)
+    async with session.begin():
+        db_user = await session.scalar(select(User).where(User.id == user_id).with_for_update())
+        if db_user is None:
+            raise UserNotExistsException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="User with id=`{0}` does not exist".format(user_id)
+            )
+        if db_user.status == "BLOCKED" and user.status == "BLOCKED":
+            raise UserAlreadyBlockedException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="User with id=`{0}` is already blocked".format(user_id)
+            )
+        if db_user.status == "ACTIVE" and user.status == "ACTIVE":
+            raise UserAlreadyActiveException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="User with id=`{0}` is already active".format(user_id)
+            )
+        db_user.status = UserStatus(user.status)
+        append_event(
+            session,
+            EventType.USER_BLOCKED if db_user.status == UserStatus.BLOCKED else EventType.USER_UNBLOCKED,
+            aggregate_type="user",
+            aggregate_id=user_id,
+            producer="users",
+            payload={"user_id": user_id, "status": db_user.status.value},
         )
-    if db_user.status == "BLOCKED" and user.status == "BLOCKED":
-        raise UserAlreadyBlockedException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="User with id=`{0}` is already blocked".format(user_id)
-        )
-    if db_user.status == "ACTIVE" and user.status == "ACTIVE":
-        raise UserAlreadyActiveException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="User with id=`{0}` is already active".format(user_id)
-        )
-    db_user.status = user.status.value
-    await session.commit()
-    result = UserModel(
-        id=db_user.id, email=db_user.email, status=UserStatusEnum(db_user.status), created=db_user.created_at
-    )
-    return result
+        return UserModel(id=db_user.id, email=db_user.email, status=user.status, created=db_user.created_at)

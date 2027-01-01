@@ -81,6 +81,15 @@ services:
     command: ["taskiq", "worker", "services.reports.tasks:broker", "--workers", "1"]
     restart: unless-stopped
 
+  outbox-worker:
+    <<: *app
+    pull_policy: never
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: ["python", "-m", "app.outbox_worker"]
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   redis_data:
