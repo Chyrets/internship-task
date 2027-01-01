@@ -13,8 +13,19 @@ docker compose up --build
 
 Compose reads `API_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` from `.env` and uses the example values by default. `DATABASE_URL` in `.env` configures the app when you run it directly on the host. PostgreSQL uses the `POSTGRES_*` values when it initializes a new volume. If you already have a database volume, use its existing database name and credentials.
 
-Compose starts PostgreSQL, runs Alembic in the `migrate` service, and starts the API after the migrations succeed. Open [the API docs](http://localhost:7999/docs) or run `curl http://localhost:7999/users` to check the database connection.
+Compose starts PostgreSQL and Redis, runs Alembic in the `migrate` service, and starts the API and `reports-worker` after the migrations succeed. Open [the API docs](http://localhost:7999/docs) or run `curl http://localhost:7999/users` to check the database connection.
 
 Run `docker compose logs migrate` to see migration output. To start the stack in the background and wait for the API to pass its database health check, run `docker compose up --build -d --wait`.
 
-Run `docker compose down` to stop and remove the containers. PostgreSQL data persists in the `postgres_data` volume.
+Run `docker compose down` to stop and remove the containers. PostgreSQL and Redis data persist in the `postgres_data` and `redis_data` volumes.
+
+## Generate a report
+
+```sh
+curl -i -X POST http://localhost:7999/reports
+curl 'http://localhost:7999/reports/<report-id>'
+```
+
+`POST /reports` returns `202 Accepted` with an `id` and a `Location` header. Poll that URL until the report reaches `SUCCESS` or `FAILED`. A successful report contains 52 UTC calendar weeks, newest first, including the current and any empty weeks. Each week runs Monday through Sunday. USD amounts are decimal strings.
+
+Run `docker compose logs reports-worker` to see worker activity. Redis makes an unacknowledged job eligible for redelivery after 10 minutes of inactivity.

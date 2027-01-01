@@ -8,6 +8,7 @@ x-app: &app
   environment:
     <<: *postgres-environment
     POSTGRES_HOST: db
+    REDIS_URL: redis://redis:6379/0
 
 services:
   db:
@@ -30,6 +31,17 @@ services:
         condition: service_healthy
     command: ["alembic", "upgrade", "head"]
 
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
   api:
     <<: *app
     build: .
@@ -38,6 +50,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD
@@ -56,5 +70,17 @@ services:
     ports:
       - "127.0.0.1:${API_PORT:-7999}:7999"
 
+  reports-worker:
+    <<: *app
+    pull_policy: never
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    command: ["taskiq", "worker", "services.reports.tasks:broker", "--workers", "1"]
+    restart: unless-stopped
+
 volumes:
   postgres_data:
+  redis_data:
