@@ -23,6 +23,7 @@ WORKDIR /app
 
 COPY --from=dependencies /opt/venv /opt/venv
 COPY app/ app/
+COPY libs/ libs/
 COPY services/ services/
 COPY alembic/ alembic/
 COPY alembic.ini db_models.py exceptions.py python_models.py ./

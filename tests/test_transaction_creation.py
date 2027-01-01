@@ -12,7 +12,8 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.db.session import get_session
 from app.main import create_app
-from db_models import IdempotencyKey, Transaction, User, UserBalance
+from db_models import IdempotencyKey, InboxEvent, OutboxEvent, Transaction, User, UserBalance
+from libs.contracts import EventType
 from python_models import CurrencyEnum
 
 POSTGRES_URL = os.getenv("TEST_DATABASE_URL")
@@ -28,7 +29,7 @@ async def ledger(request, tmp_path):
     url = POSTGRES_URL if postgres else f"sqlite+aiosqlite:///{tmp_path / 'ledger.db'}"
     engine = create_async_engine(url, execution_options={"schema_translate_map": {None: schema}})
     metadata = MetaData()
-    for model in (User, UserBalance, Transaction, IdempotencyKey):
+    for model in (User, UserBalance, Transaction, IdempotencyKey, OutboxEvent, InboxEvent):
         model.__table__.to_metadata(metadata)
     if not postgres:
         metadata.tables["idempotency_key"].c.response_body.type = JSON()
@@ -107,23 +108,63 @@ async def test_invalid_transactions_leave_ledger_unchanged(ledger):
     assert (await client.patch(f"/users/{user_id}", json={"status": "BLOCKED"})).status_code == 200
     assert (await post_transaction(client, user_id, "1", "blocked")).status_code == 403
     assert await ledger_state(sessions, user_id) == (Decimal("0"), 0, 0)
+    async with sessions() as session:
+        assert (
+            await session.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.producer == "ledger"))
+            == 0
+        )
 
 
-async def test_failed_replay_record_rolls_back_balance_and_transaction(ledger):
+@pytest.mark.parametrize("failed_model", [IdempotencyKey, OutboxEvent])
+async def test_failed_write_rolls_back_balance_transaction_and_event(ledger, failed_model):
     client, sessions, user_id = ledger
 
-    def fail_key_insert(mapper, connection, target):
-        raise RuntimeError("idempotency insert failed")
+    def fail_insert(mapper, connection, target):
+        raise RuntimeError("insert failed")
 
-    event.listen(IdempotencyKey, "before_insert", fail_key_insert)
+    event.listen(failed_model, "before_insert", fail_insert)
     try:
-        with pytest.raises(RuntimeError, match="idempotency insert failed"):
+        with pytest.raises(RuntimeError, match="insert failed"):
             await post_transaction(client, user_id, "10", "deposit")
     finally:
-        event.remove(IdempotencyKey, "before_insert", fail_key_insert)
+        event.remove(failed_model, "before_insert", fail_insert)
 
     assert await ledger_state(sessions, user_id) == (Decimal("0"), 0, 0)
+    async with sessions() as session:
+        assert (
+            await session.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.producer == "ledger"))
+            == 0
+        )
     assert (await post_transaction(client, user_id, "10", "deposit")).status_code == 201
+
+
+async def test_transaction_events_are_emitted_once_across_replays(ledger):
+    client, sessions, user_id = ledger
+    deposit = await post_transaction(client, user_id, "10.12345678", "deposit")
+    assert deposit.status_code == 201
+    entry_id = deposit.json()["id"]
+    path = f"/{user_id}/transactions/{entry_id}"
+    assert (await post_transaction(client, user_id, "10.12345678", "deposit")).status_code == 201
+    assert (await post_transaction(client, user_id, "11", "deposit")).status_code == 409
+    rollback = await client.patch(path, headers={"Idempotency-Key": "rollback"})
+    assert rollback.status_code == 200
+    assert (await client.patch(path, headers={"Idempotency-Key": "rollback"})).json() == rollback.json()
+    assert (await client.patch(path, headers={"Idempotency-Key": "rollback-again"})).status_code == 400
+
+    async with sessions() as session:
+        events = (
+            await session.scalars(
+                select(OutboxEvent).where(OutboxEvent.producer == "ledger").order_by(OutboxEvent.created_at)
+            )
+        ).all()
+    assert [row.event_type for row in events] == [EventType.TRANSACTION_PROCESSED, EventType.TRANSACTION_ROLLED_BACK]
+    for row in events:
+        assert (row.aggregate_type, row.aggregate_id) == ("transaction", entry_id)
+        assert row.payload["transaction_id"] == entry_id
+        assert row.payload["user_id"] == user_id
+        assert row.payload["currency"] == "USD"
+        assert row.payload["amount"] == "10.12345678"
+    assert events[0].payload["created_at"] == events[1].payload["created_at"]
 
 
 @pytest.mark.parametrize("ledger", [True], ids=["postgres"], indirect=True)

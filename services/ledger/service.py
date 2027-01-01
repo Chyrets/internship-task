@@ -17,6 +17,8 @@ from exceptions import (
     UpdateTransactionForBlockedUserException,
     UserNotExistsException,
 )
+from libs.contracts import EventType
+from libs.outbox import append_event
 from python_models import CurrencyEnum, RequestTransactionModel, TransactionModel, TransactionStatusEnum
 from services.ledger.dao import LedgerDAO
 
@@ -75,7 +77,9 @@ class LedgerService:
                 created_at=datetime.datetime.now(datetime.timezone.utc),
             )
             await self.dao.add_transaction(entry)
-            return self._store_result(entry, key, operation, request_hash, status.HTTP_201_CREATED)
+            return self._record_transaction(
+                entry, key, operation, request_hash, status.HTTP_201_CREATED, EventType.TRANSACTION_PROCESSED
+            )
 
     async def rollback_transaction(
         self, user_id: int, transaction_id: int, key: str, request_hash: str
@@ -108,7 +112,9 @@ class LedgerService:
                     status.HTTP_400_BAD_REQUEST, f"Transaction with id=`{transaction_id}` is already rolled back"
                 )
             await self._apply_balance_delta(user_id, updated_entry.currency, -updated_entry.amount)
-            return self._store_result(updated_entry, key, operation, request_hash, status.HTTP_200_OK)
+            return self._record_transaction(
+                updated_entry, key, operation, request_hash, status.HTTP_200_OK, EventType.TRANSACTION_ROLLED_BACK
+            )
 
     async def _lock_user(self, user_id: int) -> User:
         # Lock before checking for a replay to serialize ledger writes and status changes for this user.
@@ -129,8 +135,14 @@ class LedgerService:
         if await self.dao.update_balance(user_id, currency, amount) is None:
             raise NegativeBalanceException(status.HTTP_400_BAD_REQUEST, "Negative balance")
 
-    def _store_result(
-        self, entry: Transaction, key: str, operation: str, request_hash: str, response_status: int
+    def _record_transaction(
+        self,
+        entry: Transaction,
+        key: str,
+        operation: str,
+        request_hash: str,
+        response_status: int,
+        event_type: EventType,
     ) -> TransactionResult:
         body = transaction_response(entry).model_dump(mode="json")
         self.dao.add_idempotency_key(
@@ -143,5 +155,23 @@ class LedgerService:
                 response_body=body,
                 created_at=datetime.datetime.now(datetime.timezone.utc),
             )
+        )
+        created_at = entry.created_at
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=datetime.timezone.utc)
+        append_event(
+            self.session,
+            event_type,
+            aggregate_type="transaction",
+            aggregate_id=entry.id,
+            producer="ledger",
+            payload={
+                "transaction_id": entry.id,
+                "user_id": entry.user_id,
+                "currency": entry.currency,
+                "amount": str(entry.amount),
+                "created_at": created_at.isoformat(),
+            },
+            occurred_at=created_at if event_type == EventType.TRANSACTION_PROCESSED else None,
         )
         return TransactionResult(response_status, body)
